@@ -1,6 +1,7 @@
 package anytype
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 
@@ -78,7 +79,14 @@ func (c *Client) GetObject(ctx context.Context, spaceID, objectID string) (*api.
 func (c *Client) CreateObject(ctx context.Context, spaceID string, body api.CreateObjectRequest) (*api.ObjectResponse, error) {
 	params := &api.CreateObjectParams{AnytypeVersion: APIVersion}
 
-	resp, err := c.api.CreateObjectWithResponse(ctx, spaceID, params, body)
+	// A nil Icon must be omitted rather than sent as `"icon": null`; see
+	// marshalDroppingNilIcon. Send the body via the raw-body client variant.
+	raw, err := marshalDroppingNilIcon(body, body.Icon != nil)
+	if err != nil {
+		return nil, fmt.Errorf("encoding create object request: %w", err)
+	}
+
+	resp, err := c.api.CreateObjectWithBodyWithResponse(ctx, spaceID, params, "application/json", bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("create object request failed: %w", err)
 	}
@@ -104,7 +112,15 @@ func (c *Client) CreateObject(ctx context.Context, spaceID string, body api.Crea
 func (c *Client) UpdateObject(ctx context.Context, spaceID, objectID string, body api.UpdateObjectRequest) (*api.ObjectResponse, error) {
 	params := &api.UpdateObjectParams{AnytypeVersion: APIVersion}
 
-	resp, err := c.api.UpdateObjectWithResponse(ctx, spaceID, objectID, params, body)
+	// A nil Icon must be omitted rather than sent as `"icon": null`; see
+	// marshalDroppingNilIcon. For an update, omitting the key leaves the
+	// existing icon unchanged.
+	raw, err := marshalDroppingNilIcon(body, body.Icon != nil)
+	if err != nil {
+		return nil, fmt.Errorf("encoding update object request: %w", err)
+	}
+
+	resp, err := c.api.UpdateObjectWithBodyWithResponse(ctx, spaceID, objectID, params, "application/json", bytes.NewReader(raw))
 	if err != nil {
 		return nil, fmt.Errorf("update object request failed: %w", err)
 	}

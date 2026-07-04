@@ -188,6 +188,24 @@ func TestCreateType(t *testing.T) {
 		require.NotNil(t, ei.Format)
 		assert.Equal(t, api.IconFormatEmoji, *ei.Format)
 	})
+
+	// Regression for #17: a nil Icon must be omitted, not sent as
+	// `"icon": null`, which the API rejects with "invalid icon format".
+	t.Run("omits icon field when no icon is set", func(t *testing.T) {
+		var captured *capturedReq
+		c := newStubClient(t, responseStub{http.StatusCreated, "application/json", typeResponseOK}, &captured)
+
+		noIcon := api.CreateTypeRequest{Name: "Task", PluralName: "Tasks", TypeLayoutKind: api.TypeLayoutBasic}
+		_, err := c.CreateType(context.Background(), "sp1", noIcon)
+		require.NoError(t, err)
+		require.NotNil(t, captured)
+
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(captured.Body, &fields))
+		_, hasIcon := fields["icon"]
+		assert.False(t, hasIcon, "icon key must be omitted, got body: %s", captured.Body)
+		assert.Equal(t, `"Task"`, string(fields["name"]))
+	})
 }
 
 func TestUpdateType(t *testing.T) {
@@ -240,6 +258,22 @@ func TestUpdateType(t *testing.T) {
 		require.NoError(t, json.Unmarshal(captured.Body, &got))
 		require.NotNil(t, got.Name)
 		assert.Equal(t, "New name", *got.Name)
+	})
+
+	// Regression for #17: a nil Icon must be omitted so a partial update does
+	// not clear the type's icon (and is not rejected as "invalid icon format").
+	t.Run("omits icon field when no icon is set", func(t *testing.T) {
+		var captured *capturedReq
+		c := newStubClient(t, responseStub{http.StatusOK, "application/json", typeResponseOK}, &captured)
+
+		_, err := c.UpdateType(context.Background(), "sp1", "ty1", body)
+		require.NoError(t, err)
+		require.NotNil(t, captured)
+
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(captured.Body, &fields))
+		_, hasIcon := fields["icon"]
+		assert.False(t, hasIcon, "icon key must be omitted, got body: %s", captured.Body)
 	})
 }
 
