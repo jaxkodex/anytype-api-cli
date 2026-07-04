@@ -10,6 +10,7 @@ package anytype
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -82,4 +83,31 @@ func derefMessage(s *string) string {
 		return "unknown error"
 	}
 	return *s
+}
+
+// marshalDroppingNilIcon serializes body, removing the "icon" key entirely when
+// iconSet is false.
+//
+// The generated request structs (Create/Update Object and Type) reference the
+// nullable Icon schema, which oapi-codegen tags as `json:"icon"` without
+// omitempty so callers can send an explicit null. A nil Icon therefore marshals
+// to `"icon": null`, which the Anytype API rejects with HTTP 400 "invalid icon
+// format". Dropping the key means "leave the icon unchanged", which is what a
+// caller that never set an icon intends. Callers pass the result to the
+// generated ...WithBody client variant.
+func marshalDroppingNilIcon(body any, iconSet bool) ([]byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	if iconSet {
+		return raw, nil
+	}
+
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "icon")
+	return json.Marshal(fields)
 }
