@@ -62,7 +62,7 @@ anytype-api search "launch" --type task --type page --limit 10
 anytype-api search roadmap --limit 20 --offset 20
 
 # Machine-readable output for scripting (pipe to jq, etc.)
-anytype-api search roadmap --json
+anytype-api search roadmap --format json
 ```
 
 ## Output formats (AXI)
@@ -112,7 +112,8 @@ The legacy per-command `--json` flag still works as an alias for
 | `--type`   | `-t`  | —       | Object type to include (repeatable): `page`, `task`, … |
 | `--limit`  | `-L`  | `100`   | Maximum results to return (max 1000)                   |
 | `--offset` |       | `0`     | Results to skip (for pagination)                       |
-| `--json`   |       | `false` | Emit the raw API response as JSON                      |
+| `--format` |       | `toon`  | Output format: `toon`, `table`, `json`                 |
+| `--full`   |       | `false` | Show complete field values without truncating          |
 
 File-layout objects (file, image, video, audio, pdf) are excluded by default;
 pass the corresponding `--type` to include them.
@@ -148,7 +149,7 @@ anytype-api types list --space bafyre...
 anytype-api types get bafyre...type-id --space bafyre...
 
 # Machine-readable output
-anytype-api types list --space bafyre... --json
+anytype-api types list --space bafyre... --format json
 
 # Create a type with convenience flags
 anytype-api types create --space bafyre... \
@@ -179,7 +180,8 @@ anytype-api types delete bafyre...type-id --space bafyre... --yes
 | `--layout` |       | —       | Layout: `basic`, `note`, `profile`, `action`            |
 | `--icon`   |       | —       | Emoji icon for the type (`create`, `update`)            |
 | `--yes`    | `-y`  | `false` | Skip the confirmation prompt (`delete`)                 |
-| `--json`   |       | `false` | Emit the raw API response as JSON                       |
+| `--format` |       | `toon`  | Output format: `toon`, `table`, `json`                  |
+| `--full`   |       | `false` | Show complete field values without truncating           |
 
 The type definition for `create`/`update` can come from a `--file` JSON payload
 (matching the API's `CreateTypeRequest`/`UpdateTypeRequest` shape), from the
@@ -195,7 +197,7 @@ Files are scoped to a space, so every subcommand requires a `--space` id.
 anytype-api files upload ./photo.png --space bafyre...
 
 # Machine-readable output for the uploaded file object
-anytype-api files upload ./photo.png --space bafyre... --json
+anytype-api files upload ./photo.png --space bafyre... --format json
 
 # Download a file to a sensible local filename
 anytype-api files download bafyre...file-id --space bafyre...
@@ -219,7 +221,8 @@ anytype-api files delete bafyre...file-id --space bafyre... --skip-bin --yes
 | `--output`   | `-o`  | —       | Destination path, `-` for stdout (`download`)    |
 | `--skip-bin` |       | `false` | Permanently delete instead of the bin (`delete`) |
 | `--yes`      | `-y`  | `false` | Skip the confirmation prompt (`delete`)          |
-| `--json`     |       | `false` | Emit the raw API response as JSON (`upload`)     |
+| `--format`   |       | `toon`  | Output format: `toon`, `table`, `json`           |
+| `--full`     |       | `false` | Show complete field values without truncating    |
 
 `download` writes to `--output` when given (`-` means stdout). Without
 `--output`, it streams to stdout when that is not a terminal (so the command
@@ -249,7 +252,7 @@ anytype-api lists remove bafyre...list-id bafyreA... --space bafyre...
 anytype-api lists remove bafyre...list-id bafyreA... --space bafyre... --yes
 
 # Machine-readable output
-anytype-api lists views bafyre...list-id --space bafyre... --json
+anytype-api lists views bafyre...list-id --space bafyre... --format json
 ```
 
 | Flag       | Short | Default | Description                                         |
@@ -259,7 +262,8 @@ anytype-api lists views bafyre...list-id --space bafyre... --json
 | `--limit`  | `-L`  | `100`   | Maximum results to return (`views`, `objects`)      |
 | `--offset` |       | `0`     | Results to skip (`views`, `objects`)                |
 | `--yes`    | `-y`  | `false` | Skip the confirmation prompt (`remove`)             |
-| `--json`   |       | `false` | Emit the raw API response as JSON                   |
+| `--format` |       | `toon`  | Output format: `toon`, `table`, `json`              |
+| `--full`   |       | `false` | Show complete field values without truncating       |
 
 Only collections can be modified with `add`/`remove`; the objects of a set are
 determined by its query.

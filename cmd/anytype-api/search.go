@@ -3,19 +3,18 @@ package main
 import (
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/anytype"
 	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
 func newSearchCmd() *cobra.Command {
 	var (
-		types   []string
-		limit   int
-		offset  int
-		jsonOut bool
+		types  []string
+		limit  int
+		offset int
 	)
 
 	cmd := &cobra.Command{
@@ -33,11 +32,16 @@ specific object types with one or more --type flags (e.g. page, task, bookmark).
   anytype-api search "launch" --type task --type page --limit 10
 
   # Emit raw JSON for scripting
-  anytype-api search roadmap --json`,
+  anytype-api search roadmap --format json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var query string
 			if len(args) == 1 {
 				query = args[0]
+			}
+
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
 			}
 
 			client, err := newClient()
@@ -55,60 +59,40 @@ specific object types with one or more --type flags (e.g. page, task, bookmark).
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			objects := deref(result.Data)
+			list := output.List{Name: "objects", Fields: []string{"name", "type", "space", "id"}}
+			for _, obj := range objects {
+				list.Rows = append(list.Rows, []string{
+					displayName(obj),
+					typeName(obj.Type),
+					deref(obj.SpaceId),
+					deref(obj.Id),
+				})
 			}
-			return printTable(cmd, result)
+
+			if p := result.Pagination; p != nil {
+				list.Total = derefInt(p.Total)
+				list.HasMore = derefBool(p.HasMore)
+				if list.HasMore {
+					list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(p.Offset)+len(objects))
+				}
+			} else {
+				list.Total = len(objects)
+			}
+
+			opts.Suggestions = []string{
+				"Run `anytype-api objects get <id> --space <space-id>` to open a result",
+			}
+			return output.RenderList(cmd.OutOrStdout(), list, result, opts)
 		},
 	}
 
 	cmd.Flags().StringSliceVarP(&types, "type", "t", nil, "Object type to include (repeatable), e.g. page, task, bookmark")
 	cmd.Flags().IntVarP(&limit, "limit", "L", 100, "Maximum number of results to return (max 1000)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of results to skip")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 
 	return cmd
-}
-
-func printTable(cmd *cobra.Command, result *api.PaginatedResponseObject) error {
-	out := cmd.OutOrStdout()
-
-	if result == nil {
-		fmt.Fprintln(out, "No objects matched your search.")
-		return nil
-	}
-
-	objects := deref(result.Data)
-	if len(objects) == 0 {
-		fmt.Fprintln(out, "No objects matched your search.")
-		return nil
-	}
-
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tTYPE\tSPACE\tID")
-	for _, obj := range objects {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			displayName(obj),
-			typeName(obj.Type),
-			shortID(obj.SpaceId),
-			shortID(obj.Id),
-		)
-	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-
-	if p := result.Pagination; p != nil {
-		shown := len(objects)
-		total := derefInt(p.Total)
-		fmt.Fprintf(out, "\nShowing %d of %d", shown, total)
-		if derefBool(p.HasMore) {
-			fmt.Fprintf(out, " (use --offset %d for more)", derefInt(p.Offset)+shown)
-		}
-		fmt.Fprintln(out)
-	}
-
-	return nil
 }
 
 func displayName(obj api.Object) string {
@@ -132,16 +116,6 @@ func typeName(t *api.Type) string {
 		return key
 	}
 	return "-"
-}
-
-// shortID renders only the leading segment of an Anytype id, which is enough to
-// identify a row without overwhelming the table.
-func shortID(id *string) string {
-	s := deref(id)
-	if s == "" {
-		return "-"
-	}
-	return truncate(s, 16)
 }
 
 func truncate(s string, n int) string {

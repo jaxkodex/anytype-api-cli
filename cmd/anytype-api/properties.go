@@ -2,10 +2,10 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/anytype"
 	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -34,7 +34,6 @@ func newPropertiesListCmd() *cobra.Command {
 		spaceID string
 		limit   int
 		offset  int
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -45,8 +44,13 @@ func newPropertiesListCmd() *cobra.Command {
   anytype-api properties list --space bafyre...
 
   # Emit raw JSON for scripting
-  anytype-api properties list --space bafyre... --json`,
+  anytype-api properties list --space bafyre... --format json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -61,27 +65,46 @@ func newPropertiesListCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			props := deref(result.Data)
+			list := output.List{Name: "properties", Fields: []string{"name", "key", "format", "id"}}
+			for _, p := range props {
+				list.Rows = append(list.Rows, []string{
+					deref(p.Name),
+					deref(p.Key),
+					string(deref(p.Format)),
+					deref(p.Id),
+				})
 			}
-			return printPropertiesTable(cmd, result)
+
+			if pg := result.Pagination; pg != nil {
+				list.Total = derefInt(pg.Total)
+				list.HasMore = derefBool(pg.HasMore)
+				if list.HasMore {
+					list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(pg.Offset)+len(props))
+				}
+			} else {
+				list.Total = len(props)
+			}
+
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api properties get <id> --space %s` to inspect one property", spaceID),
+				fmt.Sprintf("Run `anytype-api properties create --space %s --name \"...\" --format text` to add one", spaceID),
+			}
+			return output.RenderList(cmd.OutOrStdout(), list, result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id to list properties from (required)")
 	cmd.Flags().IntVarP(&limit, "limit", "L", 100, "Maximum number of results to return (max 1000)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of results to skip")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
+	addJSONAlias(cmd)
 
 	return cmd
 }
 
 func newPropertiesGetCmd() *cobra.Command {
-	var (
-		spaceID string
-		jsonOut bool
-	)
+	var spaceID string
 
 	cmd := &cobra.Command{
 		Use:   "get [property-id]",
@@ -90,6 +113,11 @@ func newPropertiesGetCmd() *cobra.Command {
 		Example: `  # Show one property's details
   anytype-api properties get bafyre... --space bafyre...`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -100,16 +128,17 @@ func newPropertiesGetCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api properties update %s --space %s --name \"...\"` to rename it", args[0], spaceID),
+				fmt.Sprintf("Run `anytype-api properties delete %s --space %s` to archive it", args[0], spaceID),
 			}
-			return printPropertyDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), propertyDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the property belongs to (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -121,7 +150,6 @@ func newPropertiesCreateCmd() *cobra.Command {
 		name    string
 		key     string
 		format  string
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -167,6 +195,11 @@ multi_select, date, files, checkbox, url, email, phone, objects.`,
 				return fmt.Errorf("a format is required: pass --format (text, number, select, multi_select, date, files, checkbox, url, email, phone, objects) or include it in --file")
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -177,11 +210,12 @@ multi_select, date, files, checkbox, url, email, phone, objects.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			if id := propertyID(result); id != "" {
+				opts.Suggestions = []string{
+					fmt.Sprintf("Run `anytype-api properties get %s --space %s` to inspect it", id, spaceID),
+				}
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Created property:")
-			return printPropertyDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), propertyDetail(result), result, opts)
 		},
 	}
 
@@ -190,8 +224,8 @@ multi_select, date, files, checkbox, url, email, phone, objects.`,
 	cmd.Flags().StringVar(&name, "name", "", "Name of the property")
 	cmd.Flags().StringVar(&key, "key", "", "Key of the property (snake_case)")
 	cmd.Flags().StringVar(&format, "format", "", "Format: text, number, select, multi_select, date, files, checkbox, url, email, phone or objects")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -202,7 +236,6 @@ func newPropertiesUpdateCmd() *cobra.Command {
 		file    string
 		name    string
 		key     string
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -234,6 +267,11 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				return fmt.Errorf("a name is required: pass --name or include it in --file")
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -244,11 +282,10 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api properties get %s --space %s` to confirm the change", args[0], spaceID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Updated property:")
-			return printPropertyDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), propertyDetail(result), result, opts)
 		},
 	}
 
@@ -256,8 +293,8 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 	cmd.Flags().StringVarP(&file, "file", "f", "", `JSON payload file ("-" for stdin)`)
 	cmd.Flags().StringVar(&name, "name", "", "New name of the property")
 	cmd.Flags().StringVar(&key, "key", "", "New key of the property (snake_case)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -266,7 +303,6 @@ func newPropertiesDeleteCmd() *cobra.Command {
 	var (
 		spaceID string
 		yes     bool
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -296,6 +332,11 @@ prompt when scripting.`,
 				}
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -306,71 +347,41 @@ prompt when scripting.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api properties list --space %s` to see the remaining properties", spaceID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Deleted property:")
-			return printPropertyDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), propertyDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the property belongs to (required)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
+	addJSONAlias(cmd)
 
 	return cmd
 }
 
-func printPropertiesTable(cmd *cobra.Command, result *api.PaginatedResponseProperty) error {
-	out := cmd.OutOrStdout()
-
-	if result == nil || len(deref(result.Data)) == 0 {
-		fmt.Fprintln(out, "No properties found in this space.")
-		return nil
+// propertyDetail builds the detail view for a single-property response. An empty
+// Fields slice signals "not found" to the renderer (AXI principle 5).
+func propertyDetail(result *api.PropertyResponse) output.Detail {
+	d := output.Detail{Name: "property"}
+	if result == nil || result.Property == nil {
+		return d
 	}
-
-	props := deref(result.Data)
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tKEY\tFORMAT\tID")
-	for _, p := range props {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			orDash(deref(p.Name)),
-			orDash(deref(p.Key)),
-			orDash(string(deref(p.Format))),
-			shortID(p.Id),
-		)
+	p := result.Property
+	d.Fields = []output.Field{
+		{Key: "name", Value: deref(p.Name)},
+		{Key: "key", Value: deref(p.Key)},
+		{Key: "format", Value: string(deref(p.Format))},
+		{Key: "id", Value: deref(p.Id)},
 	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-
-	if pg := result.Pagination; pg != nil {
-		shown := len(props)
-		total := derefInt(pg.Total)
-		fmt.Fprintf(out, "\nShowing %d of %d", shown, total)
-		if derefBool(pg.HasMore) {
-			fmt.Fprintf(out, " (use --offset %d for more)", derefInt(pg.Offset)+shown)
-		}
-		fmt.Fprintln(out)
-	}
-
-	return nil
+	return d
 }
 
-func printPropertyDetail(cmd *cobra.Command, result *api.PropertyResponse) error {
-	out := cmd.OutOrStdout()
-
+func propertyID(result *api.PropertyResponse) string {
 	if result == nil || result.Property == nil {
-		fmt.Fprintln(out, "Property not found.")
-		return nil
+		return ""
 	}
-
-	p := result.Property
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "Name:\t%s\n", orDash(deref(p.Name)))
-	fmt.Fprintf(w, "Key:\t%s\n", orDash(deref(p.Key)))
-	fmt.Fprintf(w, "Format:\t%s\n", orDash(string(deref(p.Format))))
-	fmt.Fprintf(w, "ID:\t%s\n", orDash(deref(p.Id)))
-	return w.Flush()
+	return deref(result.Property.Id)
 }

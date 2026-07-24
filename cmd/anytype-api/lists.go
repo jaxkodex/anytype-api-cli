@@ -2,10 +2,9 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/anytype"
-	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -36,7 +35,6 @@ func newListsViewsCmd() *cobra.Command {
 		spaceID string
 		limit   int
 		offset  int
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -46,9 +44,14 @@ func newListsViewsCmd() *cobra.Command {
 		Example: `  # List every view in a list
   anytype-api lists views bafyre... --space bafyre...
 
-  # Emit raw JSON for scripting
-  anytype-api lists views bafyre... --space bafyre... --json`,
+  # Human-friendly table
+  anytype-api lists views bafyre... --space bafyre... --format table`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -64,17 +67,39 @@ func newListsViewsCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			views := deref(result.Data)
+			list := output.List{Name: "views", Fields: []string{"name", "layout", "filters", "sorts", "id"}}
+			for _, v := range views {
+				list.Rows = append(list.Rows, []string{
+					orDash(deref(v.Name)),
+					orDash(string(deref(v.Layout))),
+					fmt.Sprintf("%d", len(deref(v.Filters))),
+					fmt.Sprintf("%d", len(deref(v.Sorts))),
+					deref(v.Id),
+				})
 			}
-			return printViewsTable(cmd, result)
+
+			if p := result.Pagination; p != nil {
+				list.Total = derefInt(p.Total)
+				list.HasMore = derefBool(p.HasMore)
+				if list.HasMore {
+					list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(p.Offset)+len(views))
+				}
+			} else {
+				list.Total = len(views)
+			}
+
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api lists objects %s --space %s --view <view-id>` to list a view's objects", args[0], spaceID),
+			}
+			return output.RenderList(cmd.OutOrStdout(), list, result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the list belongs to (required)")
 	cmd.Flags().IntVarP(&limit, "limit", "L", 100, "Maximum number of results to return (max 1000)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of results to skip")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -86,7 +111,6 @@ func newListsObjectsCmd() *cobra.Command {
 		viewID  string
 		limit   int
 		offset  int
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -99,9 +123,14 @@ Find view ids with "anytype-api lists views <list-id> --space <id>".`,
 		Example: `  # List the objects in a view
   anytype-api lists objects bafyre... --space bafyre... --view 67bf3f21...
 
-  # Emit raw JSON for scripting
-  anytype-api lists objects bafyre... --space bafyre... --view 67bf3f21... --json`,
+  # Human-friendly table
+  anytype-api lists objects bafyre... --space bafyre... --view 67bf3f21... --format table`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -118,10 +147,34 @@ Find view ids with "anytype-api lists views <list-id> --space <id>".`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			objects := deref(result.Data)
+			list := output.List{Name: "objects", Fields: []string{"name", "type", "id"}}
+			for _, o := range objects {
+				typeName := "-"
+				if o.Type != nil {
+					typeName = orDash(deref(o.Type.Name))
+				}
+				list.Rows = append(list.Rows, []string{
+					orDash(deref(o.Name)),
+					typeName,
+					deref(o.Id),
+				})
 			}
-			return printTable(cmd, result)
+
+			if p := result.Pagination; p != nil {
+				list.Total = derefInt(p.Total)
+				list.HasMore = derefBool(p.HasMore)
+				if list.HasMore {
+					list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(p.Offset)+len(objects))
+				}
+			} else {
+				list.Total = len(objects)
+			}
+
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api objects get <id> --space %s` to open one", spaceID),
+			}
+			return output.RenderList(cmd.OutOrStdout(), list, result, opts)
 		},
 	}
 
@@ -129,7 +182,7 @@ Find view ids with "anytype-api lists views <list-id> --space <id>".`,
 	cmd.Flags().StringVar(&viewID, "view", "", "View id to filter and sort by (required)")
 	cmd.Flags().IntVarP(&limit, "limit", "L", 100, "Maximum number of results to return (max 1000)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of results to skip")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 	cmd.MarkFlagRequired("view")
 
@@ -137,10 +190,7 @@ Find view ids with "anytype-api lists views <list-id> --space <id>".`,
 }
 
 func newListsAddCmd() *cobra.Command {
-	var (
-		spaceID string
-		jsonOut bool
-	)
+	var spaceID string
 
 	cmd := &cobra.Command{
 		Use:   "add [list-id] [object-id...]",
@@ -154,6 +204,11 @@ way; the objects of a set are determined by its query.`,
 			listID := args[0]
 			objectIDs := args[1:]
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -164,16 +219,20 @@ way; the objects of a set are determined by its query.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, map[string]string{"message": msg})
+			detail := output.Detail{Name: "list", Fields: []output.Field{
+				{Key: "status", Value: fmt.Sprintf("added %d object(s)", len(objectIDs))},
+				{Key: "list", Value: listID},
+				{Key: "message", Value: msg},
+			}}
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api lists objects %s --space %s --view <view-id>` to see the list", listID, spaceID),
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Added %d object(s) to list %s: %s\n", len(objectIDs), listID, msg)
-			return nil
+			return output.RenderDetail(cmd.OutOrStdout(), detail, map[string]string{"message": msg}, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the list belongs to (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -183,7 +242,6 @@ func newListsRemoveCmd() *cobra.Command {
 	var (
 		spaceID string
 		yes     bool
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -215,6 +273,11 @@ prompt when scripting.`,
 				}
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -225,55 +288,23 @@ prompt when scripting.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, map[string]string{"message": msg})
+			detail := output.Detail{Name: "list", Fields: []output.Field{
+				{Key: "status", Value: "removed"},
+				{Key: "object", Value: objectID},
+				{Key: "list", Value: listID},
+				{Key: "message", Value: msg},
+			}}
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api lists objects %s --space %s --view <view-id>` to see the list", listID, spaceID),
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed object %s from list %s: %s\n", objectID, listID, msg)
-			return nil
+			return output.RenderDetail(cmd.OutOrStdout(), detail, map[string]string{"message": msg}, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the list belongs to (required)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
-}
-
-func printViewsTable(cmd *cobra.Command, result *api.PaginatedResponseView) error {
-	out := cmd.OutOrStdout()
-
-	if result == nil || len(deref(result.Data)) == 0 {
-		fmt.Fprintln(out, "No views found for this list.")
-		return nil
-	}
-
-	views := deref(result.Data)
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tLAYOUT\tFILTERS\tSORTS\tID")
-	for _, v := range views {
-		fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%s\n",
-			orDash(deref(v.Name)),
-			orDash(string(deref(v.Layout))),
-			len(deref(v.Filters)),
-			len(deref(v.Sorts)),
-			shortID(v.Id),
-		)
-	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-
-	if p := result.Pagination; p != nil {
-		shown := len(views)
-		total := derefInt(p.Total)
-		fmt.Fprintf(out, "\nShowing %d of %d", shown, total)
-		if derefBool(p.HasMore) {
-			fmt.Fprintf(out, " (use --offset %d for more)", derefInt(p.Offset)+shown)
-		}
-		fmt.Fprintln(out)
-	}
-
-	return nil
 }

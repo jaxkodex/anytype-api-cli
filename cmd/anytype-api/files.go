@@ -6,9 +6,9 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -30,10 +30,7 @@ spaces accessible to you in the Anytype app, or via the API, to find one.`,
 }
 
 func newFilesUploadCmd() *cobra.Command {
-	var (
-		spaceID string
-		jsonOut bool
-	)
+	var spaceID string
 
 	cmd := &cobra.Command{
 		Use:   "upload [path]",
@@ -58,21 +55,27 @@ func newFilesUploadCmd() *cobra.Command {
 				return err
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			result, err := client.UploadFile(cmd.Context(), spaceID, filepath.Base(path), f)
 			if err != nil {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			if id := deref(result.ObjectId); id != "" {
+				opts.Suggestions = []string{
+					fmt.Sprintf("Run `anytype-api objects get %s --space %s` to open it", id, spaceID),
+				}
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Uploaded file:")
-			return printFileUpload(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), fileUploadDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id to upload the file to (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -198,37 +201,51 @@ prompt when scripting.`,
 				return err
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			if err := client.DeleteFile(cmd.Context(), spaceID, fileID, skipBin); err != nil {
 				return err
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted file %s.\n", fileID)
-			return nil
+			status := "moved to bin"
+			if skipBin {
+				status = "permanently deleted"
+			}
+			detail := output.Detail{Name: "file", Fields: []output.Field{
+				{Key: "id", Value: fileID},
+				{Key: "status", Value: status},
+			}}
+			raw := map[string]any{"id": fileID, "deleted": true, "permanent": skipBin}
+			return output.RenderDetail(cmd.OutOrStdout(), detail, raw, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the file belongs to (required)")
 	cmd.Flags().BoolVar(&skipBin, "skip-bin", false, "Permanently delete instead of moving to the bin")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
 }
 
-func printFileUpload(cmd *cobra.Command, result *api.FileUploadResponse) error {
-	out := cmd.OutOrStdout()
-
+// fileUploadDetail builds the detail view for an upload response. Empty Fields
+// signal "not found" to the renderer.
+func fileUploadDetail(result *api.FileUploadResponse) output.Detail {
+	d := output.Detail{Name: "file"}
 	if result == nil {
-		fmt.Fprintln(out, "No file returned.")
-		return nil
+		return d
 	}
-
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "Name:\t%s\n", orDash(deref(result.Name)))
-	fmt.Fprintf(w, "MIME:\t%s\n", orDash(deref(result.Media)))
-	fmt.Fprintf(w, "Size:\t%d bytes\n", derefInt(result.SizeInBytes))
-	fmt.Fprintf(w, "ID:\t%s\n", orDash(deref(result.ObjectId)))
-	return w.Flush()
+	d.Fields = []output.Field{
+		{Key: "name", Value: deref(result.Name)},
+		{Key: "mime", Value: deref(result.Media)},
+		{Key: "size", Value: fmt.Sprintf("%d bytes", derefInt(result.SizeInBytes))},
+		{Key: "id", Value: deref(result.ObjectId)},
+	}
+	return d
 }
 
 // isTerminal reports whether f is connected to a terminal, used to decide

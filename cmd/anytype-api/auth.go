@@ -2,9 +2,9 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/anytype"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -32,10 +32,7 @@ API key.`,
 }
 
 func newAuthChallengeCmd() *cobra.Command {
-	var (
-		appName string
-		jsonOut bool
-	)
+	var appName string
 
 	cmd := &cobra.Command{
 		Use:   "challenge",
@@ -62,24 +59,24 @@ Pass both to "auth api-key" to obtain an API key.`,
 				return fmt.Errorf("server did not return a challenge id")
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
-			}
-
-			out := cmd.OutOrStdout()
-			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintf(w, "Challenge ID:\t%s\n", *result.ChallengeId)
-			if err := w.Flush(); err != nil {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
 				return err
 			}
-			fmt.Fprintln(out, "\nEnter the 4-digit code shown in the Anytype app with:")
-			fmt.Fprintf(out, "  anytype-api auth api-key --challenge %s --code <code>\n", *result.ChallengeId)
-			return nil
+
+			id := *result.ChallengeId
+			detail := output.Detail{Name: "challenge", Fields: []output.Field{
+				{Key: "challenge_id", Value: id},
+			}}
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api auth api-key --challenge %s --code <code>` with the 4-digit code shown in the Anytype app", id),
+			}
+			return output.RenderDetail(cmd.OutOrStdout(), detail, result, opts)
 		},
 	}
 
 	cmd.Flags().StringVar(&appName, "app", "anytype-api-cli", "Name of the app requesting access")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -88,7 +85,6 @@ func newAuthAPIKeyCmd() *cobra.Command {
 	var (
 		challengeID string
 		code        string
-		jsonOut     bool
 	)
 
 	cmd := &cobra.Command{
@@ -122,25 +118,25 @@ other commands can authenticate.`,
 				return fmt.Errorf("server did not return an api key")
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
-			}
-
-			out := cmd.OutOrStdout()
-			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-			fmt.Fprintf(w, "API Key:\t%s\n", *result.ApiKey)
-			if err := w.Flush(); err != nil {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
 				return err
 			}
-			fmt.Fprintln(out, "\nExport it so other commands can use it:")
-			fmt.Fprintf(out, "  export ANYTYPE_API_KEY=%s\n", *result.ApiKey)
-			return nil
+
+			key := *result.ApiKey
+			detail := output.Detail{Name: "api_key", Fields: []output.Field{
+				{Key: "api_key", Value: key},
+			}}
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `export ANYTYPE_API_KEY=%s` so other commands can authenticate", key),
+			}
+			return output.RenderDetail(cmd.OutOrStdout(), detail, result, opts)
 		},
 	}
 
 	cmd.Flags().StringVar(&challengeID, "challenge", "", "Challenge id from 'auth challenge' (required)")
 	cmd.Flags().StringVar(&code, "code", "", "4-digit code shown in the Anytype app (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("challenge")
 	cmd.MarkFlagRequired("code")
 
