@@ -2,11 +2,15 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
+
+// tagsFields is the list schema (AXI principle 2), mirroring the old table
+// columns.
+var tagsFields = []string{"name", "color", "key", "id"}
 
 func newTagsCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -32,19 +36,23 @@ func newTagsListCmd() *cobra.Command {
 	var (
 		spaceID    string
 		propertyID string
-		jsonOut    bool
 	)
 
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the tags defined on a property",
 		Args:  cobra.NoArgs,
-		Example: `  # List every tag on a property
+		Example: `  # List every tag on a property (TOON)
   anytype-api tags list --space bafyre... --property bafyre...
 
-  # Emit raw JSON for scripting
-  anytype-api tags list --space bafyre... --property bafyre... --json`,
+  # Human-friendly table
+  anytype-api tags list --space bafyre... --property bafyre... --format table`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -55,18 +63,40 @@ func newTagsListCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			tags := deref(result.Data)
+			list := output.List{Name: "tags", Fields: tagsFields}
+			for _, t := range tags {
+				list.Rows = append(list.Rows, []string{
+					deref(t.Name),
+					string(deref(t.Color)),
+					deref(t.Key),
+					deref(t.Id),
+				})
 			}
-			return printTagsTable(cmd, result)
+
+			if p := result.Pagination; p != nil {
+				list.Total = derefInt(p.Total)
+				list.HasMore = derefBool(p.HasMore)
+				if list.HasMore {
+					list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(p.Offset)+len(tags))
+				}
+			} else {
+				list.Total = len(tags)
+			}
+
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api tags get <id> --space %s --property %s` to inspect one tag", spaceID, propertyID),
+				fmt.Sprintf("Run `anytype-api tags create --space %s --property %s --name \"...\" --color red` to add a tag", spaceID, propertyID),
+			}
+			return output.RenderList(cmd.OutOrStdout(), list, result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the property belongs to (required)")
 	cmd.Flags().StringVarP(&propertyID, "property", "p", "", "Property id to list tags from (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
 	cmd.MarkFlagRequired("property")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -75,7 +105,6 @@ func newTagsGetCmd() *cobra.Command {
 	var (
 		spaceID    string
 		propertyID string
-		jsonOut    bool
 	)
 
 	cmd := &cobra.Command{
@@ -85,6 +114,11 @@ func newTagsGetCmd() *cobra.Command {
 		Example: `  # Show one tag's details
   anytype-api tags get bafyre... --space bafyre... --property bafyre...`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -95,18 +129,19 @@ func newTagsGetCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api tags update %s --space %s --property %s --name \"...\"` to change it", args[0], spaceID, propertyID),
+				fmt.Sprintf("Run `anytype-api tags delete %s --space %s --property %s` to remove it", args[0], spaceID, propertyID),
 			}
-			return printTagDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), tagDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the property belongs to (required)")
 	cmd.Flags().StringVarP(&propertyID, "property", "p", "", "Property id the tag belongs to (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
 	cmd.MarkFlagRequired("property")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -119,7 +154,6 @@ func newTagsCreateCmd() *cobra.Command {
 		name       string
 		color      string
 		key        string
-		jsonOut    bool
 	)
 
 	cmd := &cobra.Command{
@@ -165,6 +199,11 @@ pink, purple, blue, ice, teal, lime.`,
 				return fmt.Errorf("a color is required: pass --color or include it in --file")
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -175,11 +214,12 @@ pink, purple, blue, ice, teal, lime.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			if id := tagID(result); id != "" {
+				opts.Suggestions = []string{
+					fmt.Sprintf("Run `anytype-api tags get %s --space %s --property %s` to inspect it", id, spaceID, propertyID),
+				}
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Created tag:")
-			return printTagDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), tagDetail(result), result, opts)
 		},
 	}
 
@@ -189,9 +229,9 @@ pink, purple, blue, ice, teal, lime.`,
 	cmd.Flags().StringVar(&name, "name", "", "Name of the tag")
 	cmd.Flags().StringVar(&color, "color", "", "Color of the tag (e.g. grey, yellow, red, blue)")
 	cmd.Flags().StringVar(&key, "key", "", "Optional custom key for the tag")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
 	cmd.MarkFlagRequired("property")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -204,7 +244,6 @@ func newTagsUpdateCmd() *cobra.Command {
 		name       string
 		color      string
 		key        string
-		jsonOut    bool
 	)
 
 	cmd := &cobra.Command{
@@ -237,6 +276,11 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				body.Key = &key
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -247,11 +291,10 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api tags get %s --space %s --property %s` to confirm the change", args[0], spaceID, propertyID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Updated tag:")
-			return printTagDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), tagDetail(result), result, opts)
 		},
 	}
 
@@ -261,9 +304,9 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 	cmd.Flags().StringVar(&name, "name", "", "New name of the tag")
 	cmd.Flags().StringVar(&color, "color", "", "New color of the tag (e.g. grey, yellow, red, blue)")
 	cmd.Flags().StringVar(&key, "key", "", "New key for the tag")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
 	cmd.MarkFlagRequired("property")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -273,7 +316,6 @@ func newTagsDeleteCmd() *cobra.Command {
 		spaceID    string
 		propertyID string
 		yes        bool
-		jsonOut    bool
 	)
 
 	cmd := &cobra.Command{
@@ -303,6 +345,11 @@ prompt when scripting.`,
 				}
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -313,73 +360,43 @@ prompt when scripting.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api tags list --space %s --property %s` to see remaining tags", spaceID, propertyID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Deleted tag:")
-			return printTagDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), tagDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the property belongs to (required)")
 	cmd.Flags().StringVarP(&propertyID, "property", "p", "", "Property id the tag belongs to (required)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
 	cmd.MarkFlagRequired("space")
 	cmd.MarkFlagRequired("property")
+	addJSONAlias(cmd)
 
 	return cmd
 }
 
-func printTagsTable(cmd *cobra.Command, result *api.PaginatedResponseTag) error {
-	out := cmd.OutOrStdout()
-
-	if result == nil || len(deref(result.Data)) == 0 {
-		fmt.Fprintln(out, "No tags found on this property.")
-		return nil
+// tagDetail builds the detail view for a single-tag response. An empty Fields
+// slice signals "not found" to the renderer (AXI principle 5).
+func tagDetail(result *api.TagResponse) output.Detail {
+	d := output.Detail{Name: "tag"}
+	if result == nil || result.Tag == nil {
+		return d
 	}
-
-	tags := deref(result.Data)
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tCOLOR\tKEY\tID")
-	for _, t := range tags {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			orDash(deref(t.Name)),
-			orDash(string(deref(t.Color))),
-			orDash(deref(t.Key)),
-			shortID(t.Id),
-		)
+	t := result.Tag
+	d.Fields = []output.Field{
+		{Key: "name", Value: deref(t.Name)},
+		{Key: "color", Value: string(deref(t.Color))},
+		{Key: "key", Value: deref(t.Key)},
+		{Key: "id", Value: deref(t.Id)},
 	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-
-	if p := result.Pagination; p != nil {
-		shown := len(tags)
-		total := derefInt(p.Total)
-		fmt.Fprintf(out, "\nShowing %d of %d", shown, total)
-		if derefBool(p.HasMore) {
-			fmt.Fprintf(out, " (more items are available)")
-		}
-		fmt.Fprintln(out)
-	}
-
-	return nil
+	return d
 }
 
-func printTagDetail(cmd *cobra.Command, result *api.TagResponse) error {
-	out := cmd.OutOrStdout()
-
+func tagID(result *api.TagResponse) string {
 	if result == nil || result.Tag == nil {
-		fmt.Fprintln(out, "Tag not found.")
-		return nil
+		return ""
 	}
-
-	t := result.Tag
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "Name:\t%s\n", orDash(deref(t.Name)))
-	fmt.Fprintf(w, "Color:\t%s\n", orDash(string(deref(t.Color))))
-	fmt.Fprintf(w, "Key:\t%s\n", orDash(deref(t.Key)))
-	fmt.Fprintf(w, "ID:\t%s\n", orDash(deref(t.Id)))
-	return w.Flush()
+	return deref(result.Tag.Id)
 }

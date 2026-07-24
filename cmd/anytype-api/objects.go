@@ -2,10 +2,10 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/anytype"
 	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -33,7 +33,6 @@ func newObjectsListCmd() *cobra.Command {
 		spaceID string
 		limit   int
 		offset  int
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -44,8 +43,13 @@ func newObjectsListCmd() *cobra.Command {
   anytype-api objects list --space bafyre...
 
   # Emit raw JSON for scripting
-  anytype-api objects list --space bafyre... --json`,
+  anytype-api objects list --space bafyre... --format json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -60,27 +64,48 @@ func newObjectsListCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			objects := deref(result.Data)
+			list := output.List{Name: "objects", Fields: []string{"name", "type", "id"}}
+			for _, o := range objects {
+				typeName := "-"
+				if o.Type != nil {
+					typeName = orDash(deref(o.Type.Name))
+				}
+				list.Rows = append(list.Rows, []string{
+					orDash(deref(o.Name)),
+					typeName,
+					deref(o.Id),
+				})
 			}
-			return printObjectsTable(cmd, result)
+
+			if p := result.Pagination; p != nil {
+				list.Total = derefInt(p.Total)
+				list.HasMore = derefBool(p.HasMore)
+				if list.HasMore {
+					list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(p.Offset)+len(objects))
+				}
+			} else {
+				list.Total = len(objects)
+			}
+
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api objects get <id> --space %s` to open one", spaceID),
+			}
+			return output.RenderList(cmd.OutOrStdout(), list, result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id to list objects from (required)")
 	cmd.Flags().IntVarP(&limit, "limit", "L", 100, "Maximum number of results to return (max 1000)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of results to skip")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
 }
 
 func newObjectsGetCmd() *cobra.Command {
-	var (
-		spaceID string
-		jsonOut bool
-	)
+	var spaceID string
 
 	cmd := &cobra.Command{
 		Use:   "get [object-id]",
@@ -89,6 +114,11 @@ func newObjectsGetCmd() *cobra.Command {
 		Example: `  # Show one object's details
   anytype-api objects get bafyre... --space bafyre...`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -99,15 +129,16 @@ func newObjectsGetCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api objects update %s --space %s --name \"...\"` to change it", args[0], spaceID),
+				fmt.Sprintf("Run `anytype-api objects delete %s --space %s` to archive it", args[0], spaceID),
 			}
-			return printObjectDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), objectDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the object belongs to (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -121,7 +152,6 @@ func newObjectsCreateCmd() *cobra.Command {
 		name    string
 		body    string
 		icon    string
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -171,6 +201,11 @@ types defined in a space).`,
 				return fmt.Errorf("a type key is required: pass --type-key or include it in --file")
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -181,11 +216,12 @@ types defined in a space).`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			if id := objectID(result); id != "" {
+				opts.Suggestions = []string{
+					fmt.Sprintf("Run `anytype-api objects get %s --space %s` to inspect it", id, spaceID),
+				}
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Created object:")
-			return printObjectDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), objectDetail(result), result, opts)
 		},
 	}
 
@@ -195,7 +231,7 @@ types defined in a space).`,
 	cmd.Flags().StringVar(&name, "name", "", "Name of the object")
 	cmd.Flags().StringVar(&body, "body", "", "Markdown body of the object")
 	cmd.Flags().StringVar(&icon, "icon", "", "Emoji icon for the object")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -209,7 +245,6 @@ func newObjectsUpdateCmd() *cobra.Command {
 		name     string
 		markdown string
 		icon     string
-		jsonOut  bool
 	)
 
 	cmd := &cobra.Command{
@@ -247,6 +282,11 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				reqBody.Icon = ic
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -257,11 +297,10 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api objects get %s --space %s` to confirm the change", args[0], spaceID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Updated object:")
-			return printObjectDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), objectDetail(result), result, opts)
 		},
 	}
 
@@ -271,7 +310,7 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 	cmd.Flags().StringVar(&name, "name", "", "New name of the object")
 	cmd.Flags().StringVar(&markdown, "body", "", "New markdown body of the object")
 	cmd.Flags().StringVar(&icon, "icon", "", "New emoji icon for the object")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -281,7 +320,6 @@ func newObjectsDeleteCmd() *cobra.Command {
 	var (
 		spaceID string
 		yes     bool
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -298,10 +336,10 @@ prompt when scripting.`,
   # Delete without prompting
   anytype-api objects delete bafyre... --space bafyre... --yes`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			objectID := args[0]
+			objectArg := args[0]
 
 			if !yes {
-				confirmed, err := confirm(cmd, fmt.Sprintf("Archive object %s? This can be undone in the Anytype app.", objectID))
+				confirmed, err := confirm(cmd, fmt.Sprintf("Archive object %s? This can be undone in the Anytype app.", objectArg))
 				if err != nil {
 					return err
 				}
@@ -311,94 +349,69 @@ prompt when scripting.`,
 				}
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
 			}
 
-			result, err := client.DeleteObject(cmd.Context(), spaceID, objectID)
+			result, err := client.DeleteObject(cmd.Context(), spaceID, objectArg)
 			if err != nil {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api objects list --space %s` to see the remaining objects", spaceID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Deleted object:")
-			return printObjectDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), objectDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the object belongs to (required)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
 }
 
-func printObjectsTable(cmd *cobra.Command, result *api.PaginatedResponseObject) error {
-	out := cmd.OutOrStdout()
-
-	if result == nil || len(deref(result.Data)) == 0 {
-		fmt.Fprintln(out, "No objects found in this space.")
-		return nil
-	}
-
-	objects := deref(result.Data)
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tTYPE\tID")
-	for _, o := range objects {
-		typeName := "-"
-		if o.Type != nil {
-			typeName = orDash(deref(o.Type.Name))
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\n",
-			orDash(deref(o.Name)),
-			typeName,
-			shortID(o.Id),
-		)
-	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-
-	if p := result.Pagination; p != nil {
-		shown := len(objects)
-		total := derefInt(p.Total)
-		fmt.Fprintf(out, "\nShowing %d of %d", shown, total)
-		if derefBool(p.HasMore) {
-			fmt.Fprintf(out, " (use --offset %d for more)", derefInt(p.Offset)+shown)
-		}
-		fmt.Fprintln(out)
-	}
-
-	return nil
-}
-
-func printObjectDetail(cmd *cobra.Command, result *api.ObjectResponse) error {
-	out := cmd.OutOrStdout()
-
+// objectDetail builds the detail view for a single-object response. An empty
+// Fields slice signals "not found" to the renderer (AXI principle 5).
+func objectDetail(result *api.ObjectResponse) output.Detail {
+	d := output.Detail{Name: "object"}
 	if result == nil || result.Object == nil {
-		fmt.Fprintln(out, "Object not found.")
-		return nil
+		return d
 	}
 
 	o := result.Object
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "Name:\t%s\n", orDash(deref(o.Name)))
-	if o.Type != nil {
-		fmt.Fprintf(w, "Type:\t%s\n", orDash(deref(o.Type.Name)))
+	d.Fields = []output.Field{
+		{Key: "name", Value: deref(o.Name)},
 	}
-	fmt.Fprintf(w, "Layout:\t%s\n", orDash(deref(o.Layout)))
-	fmt.Fprintf(w, "Archived:\t%t\n", deref(o.Archived))
-	fmt.Fprintf(w, "Space:\t%s\n", orDash(deref(o.SpaceId)))
-	fmt.Fprintf(w, "ID:\t%s\n", orDash(deref(o.Id)))
+	if o.Type != nil {
+		d.Fields = append(d.Fields, output.Field{Key: "type", Value: deref(o.Type.Name)})
+	}
+	d.Fields = append(d.Fields,
+		output.Field{Key: "layout", Value: deref(o.Layout)},
+		output.Field{Key: "archived", Value: fmt.Sprintf("%t", deref(o.Archived))},
+		output.Field{Key: "space", Value: deref(o.SpaceId)},
+		output.Field{Key: "id", Value: deref(o.Id)},
+	)
 	if props := deref(o.Properties); len(props) > 0 {
-		fmt.Fprintf(w, "Properties:\t%d\n", len(props))
+		d.Fields = append(d.Fields, output.Field{Key: "properties", Value: fmt.Sprintf("%d", len(props))})
 	}
 	if md := deref(o.Markdown); md != "" {
-		fmt.Fprintf(w, "Body:\t%d chars\n", len(md))
+		d.Fields = append(d.Fields, output.Field{Key: "body", Value: fmt.Sprintf("%d chars", len(md))})
 	}
-	return w.Flush()
+	return d
+}
+
+func objectID(result *api.ObjectResponse) string {
+	if result == nil || result.Object == nil {
+		return ""
+	}
+	return deref(result.Object.Id)
 }

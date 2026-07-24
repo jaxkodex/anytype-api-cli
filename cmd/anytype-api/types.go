@@ -7,10 +7,10 @@ import (
 	"io"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/anytype"
 	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -38,7 +38,6 @@ func newTypesListCmd() *cobra.Command {
 		spaceID string
 		limit   int
 		offset  int
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -49,8 +48,13 @@ func newTypesListCmd() *cobra.Command {
   anytype-api types list --space bafyre...
 
   # Emit raw JSON for scripting
-  anytype-api types list --space bafyre... --json`,
+  anytype-api types list --space bafyre... --format json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -65,27 +69,46 @@ func newTypesListCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			types := deref(result.Data)
+			list := output.List{Name: "types", Fields: []string{"name", "key", "layout", "id"}}
+			for _, t := range types {
+				list.Rows = append(list.Rows, []string{
+					deref(t.Name),
+					deref(t.Key),
+					string(deref(t.Layout)),
+					deref(t.Id),
+				})
 			}
-			return printTypesTable(cmd, result)
+
+			if p := result.Pagination; p != nil {
+				list.Total = derefInt(p.Total)
+				list.HasMore = derefBool(p.HasMore)
+				if list.HasMore {
+					list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(p.Offset)+len(types))
+				}
+			} else {
+				list.Total = len(types)
+			}
+
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api types get <id> --space %s` to inspect one type", spaceID),
+				fmt.Sprintf("Run `anytype-api types create --space %s --name \"...\" --plural \"...\" --layout basic` to add a type", spaceID),
+			}
+			return output.RenderList(cmd.OutOrStdout(), list, result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id to list types from (required)")
 	cmd.Flags().IntVarP(&limit, "limit", "L", 100, "Maximum number of results to return (max 1000)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of results to skip")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
 }
 
 func newTypesGetCmd() *cobra.Command {
-	var (
-		spaceID string
-		jsonOut bool
-	)
+	var spaceID string
 
 	cmd := &cobra.Command{
 		Use:   "get [type-id]",
@@ -94,6 +117,11 @@ func newTypesGetCmd() *cobra.Command {
 		Example: `  # Show one type's details
   anytype-api types get bafyre... --space bafyre...`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -104,15 +132,16 @@ func newTypesGetCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api types update %s --space %s --name \"...\"` to change it", args[0], spaceID),
+				fmt.Sprintf("Run `anytype-api types list --space %s` to see all types", spaceID),
 			}
-			return printTypeDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), typeDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the type belongs to (required)")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -127,7 +156,6 @@ func newTypesCreateCmd() *cobra.Command {
 		key     string
 		layout  string
 		icon    string
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -186,6 +214,11 @@ profile, action.`,
 				return fmt.Errorf("a layout is required: pass --layout (basic, note, profile, action) or include it in --file")
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -196,11 +229,12 @@ profile, action.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			if id := typeID(result); id != "" {
+				opts.Suggestions = []string{
+					fmt.Sprintf("Run `anytype-api types get %s --space %s` to inspect it", id, spaceID),
+				}
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Created type:")
-			return printTypeDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), typeDetail(result), result, opts)
 		},
 	}
 
@@ -211,7 +245,7 @@ profile, action.`,
 	cmd.Flags().StringVar(&key, "key", "", "Key of the type (snake_case)")
 	cmd.Flags().StringVar(&layout, "layout", "", "Layout: basic, note, profile or action")
 	cmd.Flags().StringVar(&icon, "icon", "", "Emoji icon for the type")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -226,7 +260,6 @@ func newTypesUpdateCmd() *cobra.Command {
 		key     string
 		layout  string
 		icon    string
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -240,6 +273,11 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 		Example: `  # Rename a type
   anytype-api types update bafyre... --space bafyre... --name "New name"`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -290,11 +328,10 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api types get %s --space %s` to confirm the change", args[0], spaceID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Updated type:")
-			return printTypeDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), typeDetail(result), result, opts)
 		},
 	}
 
@@ -305,7 +342,7 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 	cmd.Flags().StringVar(&key, "key", "", "New key of the type (snake_case)")
 	cmd.Flags().StringVar(&layout, "layout", "", "New layout: basic, note, profile or action")
 	cmd.Flags().StringVar(&icon, "icon", "", "New emoji icon for the type")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -315,7 +352,6 @@ func newTypesDeleteCmd() *cobra.Command {
 	var (
 		spaceID string
 		yes     bool
-		jsonOut bool
 	)
 
 	cmd := &cobra.Command{
@@ -333,6 +369,11 @@ prompt when scripting.`,
   anytype-api types delete bafyre... --space bafyre... --yes`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			typeID := args[0]
+
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
 
 			if !yes {
 				confirmed, err := confirm(cmd, fmt.Sprintf("Archive type %s? This can be undone in the Anytype app.", typeID))
@@ -355,17 +396,16 @@ prompt when scripting.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api types list --space %s` to see remaining types", spaceID),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Deleted type:")
-			return printTypeDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), typeDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&spaceID, "space", "s", "", "Space id the type belongs to (required)")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip the confirmation prompt")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 	cmd.MarkFlagRequired("space")
 
 	return cmd
@@ -422,62 +462,33 @@ func confirm(cmd *cobra.Command, prompt string) (bool, error) {
 	}
 }
 
-func printTypesTable(cmd *cobra.Command, result *api.PaginatedResponseType) error {
-	out := cmd.OutOrStdout()
-
-	if result == nil || len(deref(result.Data)) == 0 {
-		fmt.Fprintln(out, "No types found in this space.")
-		return nil
+// typeDetail builds the detail view for a single-type response. An empty Fields
+// slice signals "not found" to the renderer (AXI principle 5).
+func typeDetail(result *api.TypeResponse) output.Detail {
+	d := output.Detail{Name: "type"}
+	if result == nil || result.Type == nil {
+		return d
 	}
-
-	types := deref(result.Data)
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tKEY\tLAYOUT\tID")
-	for _, t := range types {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
-			orDash(deref(t.Name)),
-			orDash(deref(t.Key)),
-			orDash(string(deref(t.Layout))),
-			shortID(t.Id),
-		)
+	t := result.Type
+	d.Fields = []output.Field{
+		{Key: "name", Value: deref(t.Name)},
+		{Key: "plural", Value: deref(t.PluralName)},
+		{Key: "key", Value: deref(t.Key)},
+		{Key: "layout", Value: string(deref(t.Layout))},
+		{Key: "archived", Value: fmt.Sprintf("%t", deref(t.Archived))},
+		{Key: "id", Value: deref(t.Id)},
 	}
-	if err := w.Flush(); err != nil {
-		return err
+	if props := deref(t.Properties); len(props) > 0 {
+		d.Fields = append(d.Fields, output.Field{Key: "properties", Value: fmt.Sprintf("%d", len(props))})
 	}
-
-	if p := result.Pagination; p != nil {
-		shown := len(types)
-		total := derefInt(p.Total)
-		fmt.Fprintf(out, "\nShowing %d of %d", shown, total)
-		if derefBool(p.HasMore) {
-			fmt.Fprintf(out, " (use --offset %d for more)", derefInt(p.Offset)+shown)
-		}
-		fmt.Fprintln(out)
-	}
-
-	return nil
+	return d
 }
 
-func printTypeDetail(cmd *cobra.Command, result *api.TypeResponse) error {
-	out := cmd.OutOrStdout()
-
+func typeID(result *api.TypeResponse) string {
 	if result == nil || result.Type == nil {
-		fmt.Fprintln(out, "Type not found.")
-		return nil
+		return ""
 	}
-
-	t := result.Type
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "Name:\t%s\n", orDash(deref(t.Name)))
-	fmt.Fprintf(w, "Plural:\t%s\n", orDash(deref(t.PluralName)))
-	fmt.Fprintf(w, "Key:\t%s\n", orDash(deref(t.Key)))
-	fmt.Fprintf(w, "Layout:\t%s\n", orDash(string(deref(t.Layout))))
-	fmt.Fprintf(w, "Archived:\t%t\n", deref(t.Archived))
-	fmt.Fprintf(w, "ID:\t%s\n", orDash(deref(t.Id)))
-	if props := deref(t.Properties); len(props) > 0 {
-		fmt.Fprintf(w, "Properties:\t%d\n", len(props))
-	}
-	return w.Flush()
+	return deref(result.Type.Id)
 }
 
 func orDash(s string) string {
@@ -485,11 +496,4 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
-}
-
-// encodeJSON writes any value as indented JSON to the command's output.
-func encodeJSON(cmd *cobra.Command, v any) error {
-	enc := json.NewEncoder(cmd.OutOrStdout())
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
 }
