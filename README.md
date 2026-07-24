@@ -65,6 +65,46 @@ anytype-api search roadmap --limit 20 --offset 20
 anytype-api search roadmap --json
 ```
 
+## Output formats (AXI)
+
+The CLI follows the [AXI](https://axi.md) (Agent eXperience Interface)
+principles so that AI agents can drive it cheaply. Two flags are shared by every
+command:
+
+| Flag       | Default | Description                                                    |
+| ---------- | ------- | -------------------------------------------------------------- |
+| `--format` | `toon`  | Output format: `toon`, `table`, or `json`                      |
+| `--full`   | `false` | Show complete field values instead of truncating long ones     |
+
+- **`toon`** (default) — [TOON](https://toonformat.dev) is a token-efficient,
+  tabular notation (~40% fewer tokens than JSON). List output carries a
+  pre-computed `count: N of M total` aggregate and a `help[]:` block of
+  next-step suggestions.
+- **`table`** — human-friendly aligned columns.
+- **`json`** — the raw, unabridged API object, for scripting.
+
+```sh
+# TOON (default): compact, agent-friendly
+anytype-api spaces list
+
+# spaces[2]{name,network,id}:
+#   My space,local,bafyre...
+#   Notes,local,bafyre...
+# count: 2 of 2 total
+# help[2]:
+#   Run `anytype-api spaces get <id>` to inspect one space
+#   Run `anytype-api spaces create --name "..."` to add a space
+
+# Human table
+anytype-api spaces list --format table
+
+# Raw JSON for scripting
+anytype-api spaces list --format json
+```
+
+The legacy per-command `--json` flag still works as an alias for
+`--format json`.
+
 ### `search` flags
 
 | Flag       | Short | Default | Description                                            |
@@ -76,6 +116,24 @@ anytype-api search roadmap --json
 
 File-layout objects (file, image, video, audio, pdf) are excluded by default;
 pass the corresponding `--type` to include them.
+
+### `spaces`
+
+```sh
+# Content-first: the bare command lists your spaces
+anytype-api spaces
+
+# Add extra columns to the minimal default schema
+anytype-api spaces list --fields name,description,gateway,id
+```
+
+| Flag       | Short | Default              | Description                          |
+| ---------- | ----- | -------------------- | ------------------------------------ |
+| `--fields` |       | `name,network,id`    | Columns to include (`list`)          |
+| `--limit`  | `-L`  | `100`                | Maximum results to return (max 1000) |
+| `--offset` |       | `0`                  | Results to skip (for pagination)     |
+
+Available `--fields`: `name`, `network`, `id`, `description`, `gateway`.
 
 ### `types`
 

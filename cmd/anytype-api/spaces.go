@@ -2,12 +2,16 @@ package main
 
 import (
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/jaxkodex/anytype-api-cli/internal/anytype"
 	"github.com/jaxkodex/anytype-api-cli/internal/api"
+	"github.com/jaxkodex/anytype-api-cli/internal/output"
 	"github.com/spf13/cobra"
 )
+
+// spacesDefaultFields is the minimal list schema (AXI principle 2). Extra
+// columns are opt-in via --fields.
+var spacesDefaultFields = []string{"name", "network", "id"}
 
 func newSpacesCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -16,7 +20,14 @@ func newSpacesCmd() *cobra.Command {
 		Long: `Work with the spaces (workspaces) accessible to the authenticated user.
 
 A space groups objects, types and lists together. Use these subcommands to list
-your spaces, inspect a single one, or create and update spaces.`,
+your spaces, inspect a single one, or create and update spaces.
+
+Running "spaces" with no subcommand lists your spaces.`,
+		Args: cobra.NoArgs,
+		// Content first (AXI principle 8): the bare command shows live data.
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return listSpaces(cmd, 100, 0, spacesDefaultFields)
+		},
 	}
 
 	cmd.AddCommand(newSpacesListCmd())
@@ -29,51 +40,88 @@ your spaces, inspect a single one, or create and update spaces.`,
 
 func newSpacesListCmd() *cobra.Command {
 	var (
-		limit   int
-		offset  int
-		jsonOut bool
+		limit  int
+		offset int
+		fields []string
 	)
 
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the spaces accessible to you",
 		Args:  cobra.NoArgs,
-		Example: `  # List every space you can access
+		Example: `  # List every space you can access (TOON)
   anytype-api spaces list
 
-  # Emit raw JSON for scripting
-  anytype-api spaces list --json`,
+  # Human-friendly table
+  anytype-api spaces list --format table
+
+  # Add extra columns
+  anytype-api spaces list --fields description,gateway`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := newClient()
-			if err != nil {
-				return err
-			}
-
-			result, err := client.ListSpaces(cmd.Context(), anytype.ListSpacesOptions{
-				Limit:  limit,
-				Offset: offset,
-			})
-			if err != nil {
-				return err
-			}
-
-			if jsonOut {
-				return encodeJSON(cmd, result)
-			}
-			return printSpacesTable(cmd, result)
+			return listSpaces(cmd, limit, offset, fields)
 		},
 	}
 
 	cmd.Flags().IntVarP(&limit, "limit", "L", 100, "Maximum number of results to return (max 1000)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "Number of results to skip")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	cmd.Flags().StringSliceVar(&fields, "fields", spacesDefaultFields, "Columns to include")
+	addJSONAlias(cmd)
 
 	return cmd
 }
 
-func newSpacesGetCmd() *cobra.Command {
-	var jsonOut bool
+// listSpaces is shared by the list subcommand and the content-first parent.
+func listSpaces(cmd *cobra.Command, limit, offset int, fields []string) error {
+	if len(fields) == 0 {
+		fields = spacesDefaultFields
+	}
 
+	opts, err := resolveOutput(cmd)
+	if err != nil {
+		return err
+	}
+
+	client, err := newClient()
+	if err != nil {
+		return err
+	}
+
+	result, err := client.ListSpaces(cmd.Context(), anytype.ListSpacesOptions{
+		Limit:  limit,
+		Offset: offset,
+	})
+	if err != nil {
+		return err
+	}
+
+	spaces := deref(result.Data)
+	list := output.List{Name: "spaces", Fields: fields}
+	for _, s := range spaces {
+		row := make([]string, len(fields))
+		for i, f := range fields {
+			row[i] = spaceField(s, f)
+		}
+		list.Rows = append(list.Rows, row)
+	}
+
+	if p := result.Pagination; p != nil {
+		list.Total = derefInt(p.Total)
+		list.HasMore = derefBool(p.HasMore)
+		if list.HasMore {
+			list.NextPageHint = fmt.Sprintf("--offset %d", derefInt(p.Offset)+len(spaces))
+		}
+	} else {
+		list.Total = len(spaces)
+	}
+
+	opts.Suggestions = []string{
+		"Run `anytype-api spaces get <id>` to inspect one space",
+		"Run `anytype-api spaces create --name \"...\"` to add a space",
+	}
+	return output.RenderList(cmd.OutOrStdout(), list, result, opts)
+}
+
+func newSpacesGetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get [space-id]",
 		Short: "Show a single space by id",
@@ -81,6 +129,11 @@ func newSpacesGetCmd() *cobra.Command {
 		Example: `  # Show one space's details
   anytype-api spaces get bafyre...`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -91,15 +144,15 @@ func newSpacesGetCmd() *cobra.Command {
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api spaces update %s --name \"...\"` to rename it", args[0]),
+				fmt.Sprintf("Run `anytype-api objects list --space %s` to list its objects", args[0]),
 			}
-			return printSpaceDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), spaceDetail(result), result, opts)
 		},
 	}
 
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
-
+	addJSONAlias(cmd)
 	return cmd
 }
 
@@ -108,7 +161,6 @@ func newSpacesCreateCmd() *cobra.Command {
 		file        string
 		name        string
 		description string
-		jsonOut     bool
 	)
 
 	cmd := &cobra.Command{
@@ -146,6 +198,11 @@ A space requires a name.`,
 				return fmt.Errorf("a name is required: pass --name or include it in --file")
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -156,18 +213,19 @@ A space requires a name.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			if id := spaceID(result); id != "" {
+				opts.Suggestions = []string{
+					fmt.Sprintf("Run `anytype-api spaces get %s` to inspect it", id),
+				}
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Created space:")
-			return printSpaceDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), spaceDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&file, "file", "f", "", `JSON payload file ("-" for stdin)`)
 	cmd.Flags().StringVar(&name, "name", "", "Name of the space")
 	cmd.Flags().StringVar(&description, "description", "", "Description of the space")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 
 	return cmd
 }
@@ -177,7 +235,6 @@ func newSpacesUpdateCmd() *cobra.Command {
 		file        string
 		name        string
 		description string
-		jsonOut     bool
 	)
 
 	cmd := &cobra.Command{
@@ -205,6 +262,11 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				body.Description = &description
 			}
 
+			opts, err := resolveOutput(cmd)
+			if err != nil {
+				return err
+			}
+
 			client, err := newClient()
 			if err != nil {
 				return err
@@ -215,71 +277,60 @@ convenience flags below. Flags take precedence over fields in the payload.`,
 				return err
 			}
 
-			if jsonOut {
-				return encodeJSON(cmd, result)
+			opts.Suggestions = []string{
+				fmt.Sprintf("Run `anytype-api spaces get %s` to confirm the change", args[0]),
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Updated space:")
-			return printSpaceDetail(cmd, result)
+			return output.RenderDetail(cmd.OutOrStdout(), spaceDetail(result), result, opts)
 		},
 	}
 
 	cmd.Flags().StringVarP(&file, "file", "f", "", `JSON payload file ("-" for stdin)`)
 	cmd.Flags().StringVar(&name, "name", "", "New name of the space")
 	cmd.Flags().StringVar(&description, "description", "", "New description of the space")
-	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output raw JSON")
+	addJSONAlias(cmd)
 
 	return cmd
 }
 
-func printSpacesTable(cmd *cobra.Command, result *api.PaginatedResponseSpace) error {
-	out := cmd.OutOrStdout()
-
-	if result == nil || len(deref(result.Data)) == 0 {
-		fmt.Fprintln(out, "No spaces found.")
-		return nil
+// spaceField extracts a single column value from a space by field name.
+func spaceField(s api.Space, field string) string {
+	switch field {
+	case "name":
+		return deref(s.Name)
+	case "network":
+		return deref(s.NetworkId)
+	case "id":
+		return deref(s.Id)
+	case "description":
+		return deref(s.Description)
+	case "gateway":
+		return deref(s.GatewayUrl)
+	default:
+		return ""
 	}
-
-	spaces := deref(result.Data)
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "NAME\tNETWORK\tID")
-	for _, s := range spaces {
-		fmt.Fprintf(w, "%s\t%s\t%s\n",
-			orDash(deref(s.Name)),
-			orDash(deref(s.NetworkId)),
-			shortID(s.Id),
-		)
-	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
-
-	if p := result.Pagination; p != nil {
-		shown := len(spaces)
-		total := derefInt(p.Total)
-		fmt.Fprintf(out, "\nShowing %d of %d", shown, total)
-		if derefBool(p.HasMore) {
-			fmt.Fprintf(out, " (use --offset %d for more)", derefInt(p.Offset)+shown)
-		}
-		fmt.Fprintln(out)
-	}
-
-	return nil
 }
 
-func printSpaceDetail(cmd *cobra.Command, result *api.SpaceResponse) error {
-	out := cmd.OutOrStdout()
-
+// spaceDetail builds the detail view for a single-space response. An empty
+// Fields slice signals "not found" to the renderer (AXI principle 5).
+func spaceDetail(result *api.SpaceResponse) output.Detail {
+	d := output.Detail{Name: "space"}
 	if result == nil || result.Space == nil {
-		fmt.Fprintln(out, "Space not found.")
-		return nil
+		return d
 	}
-
 	s := result.Space
-	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(w, "Name:\t%s\n", orDash(deref(s.Name)))
-	fmt.Fprintf(w, "Description:\t%s\n", orDash(deref(s.Description)))
-	fmt.Fprintf(w, "Network:\t%s\n", orDash(deref(s.NetworkId)))
-	fmt.Fprintf(w, "Gateway:\t%s\n", orDash(deref(s.GatewayUrl)))
-	fmt.Fprintf(w, "ID:\t%s\n", orDash(deref(s.Id)))
-	return w.Flush()
+	d.Fields = []output.Field{
+		{Key: "name", Value: deref(s.Name)},
+		{Key: "description", Value: deref(s.Description)},
+		{Key: "network", Value: deref(s.NetworkId)},
+		{Key: "gateway", Value: deref(s.GatewayUrl)},
+		{Key: "id", Value: deref(s.Id)},
+	}
+	return d
+}
+
+func spaceID(result *api.SpaceResponse) string {
+	if result == nil || result.Space == nil {
+		return ""
+	}
+	return deref(result.Space.Id)
 }
