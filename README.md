@@ -105,6 +105,21 @@ anytype-api spaces list --format json
 The legacy per-command `--json` flag still works as an alias for
 `--format json`.
 
+## Agent skill
+
+[`skills/anytype-cli/`](skills/anytype-cli/) packages this CLI as an
+[Agent Skill](https://code.claude.com/docs/en/skills) — a portable
+`SKILL.md` (plus a full command reference) that teaches an AI agent how to
+authenticate, resolve ids, and drive every command safely. The format works
+across consumers:
+
+- **Claude Code** discovers it automatically in this repo via the
+  `.claude/skills/anytype-cli` symlink.
+- **Claude.ai / Claude Desktop / Cowork**: upload the `skills/anytype-cli`
+  folder (or a packaged `.skill` zip of it) as a custom skill.
+- **Claude Agent SDK and other consumers** of the open skill format: point
+  the skills directory at `skills/`.
+
 ### `search` flags
 
 | Flag       | Short | Default | Description                                            |
